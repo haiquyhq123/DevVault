@@ -20,7 +20,13 @@ SKIP_DIRS = {
     "venv",
 }
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# root: Path - the root directory to scan
+# Output:
+# Iterator[Path] - an iterator over all Python files in the root directory
+# Description: iter_python_files is a helper function that iterates over all Python files in the root directory.
+# use return Iterator and use yeild to save memory because it does not load all files into memory at once
 def iter_python_files(root: Path) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
@@ -28,14 +34,25 @@ def iter_python_files(root: Path) -> Iterator[Path]:
             if filename.endswith(".py"):
                 yield Path(dirpath) / filename
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# data: bytes - the data to process
+# Output:
+# list[int] - a list of line start offsets
+# Description: _line_start_offsets is a helper function that calculates the line start offsets for a given data.
 def _line_start_offsets(data: bytes) -> list[int]:
     offsets = [0]
     for line in data.splitlines(keepends=True):
         offsets.append(offsets[-1] + len(line))
     return offsets
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# node: ast.expr - the node to process
+# Output:
+# str | None - the call target
+# Description: _call_target is a helper function that resolves the call target for a given node
+# do this because we only care about the name of the call target
 def _call_target(node: ast.expr) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
@@ -44,7 +61,8 @@ def _call_target(node: ast.expr) -> str | None:
         return f"{base}.{node.attr}" if base else node.attr
     return None
 
-
+# this is a class that uses the visitor pattern to traverse the AST
+# and collect information about the code
 class _FileAnalyzer(ast.NodeVisitor):
     def __init__(self, rel_path: str, data: bytes) -> None:
         self.rel_path = rel_path
@@ -124,7 +142,14 @@ class _FileAnalyzer(ast.NodeVisitor):
                 self.call_stack[-1].append(target)
         self.generic_visit(node)
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# root: Path - the root directory to scan
+# path: Path - the path to the Python file to process
+# Output:
+# list[tuple[Symbol, list[str]]] - a list of tuples of symbols and their raw calls
+# Description: parse_file is a helper function that parses a Python file and collects information about the code
+# do this because it is used by analyze_directory to collect information about the code
 def parse_file(root: Path, path: Path) -> list[tuple[Symbol, list[str]]]:
     rel_path = path.relative_to(root).as_posix()
     data = path.read_bytes()
@@ -136,7 +161,14 @@ def parse_file(root: Path, path: Path) -> list[tuple[Symbol, list[str]]]:
     analyzer.visit(tree)
     return analyzer.items
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# call: str - the raw call to resolve
+# source: Symbol - the source symbol
+# by_name: dict[str, list[Symbol]] - a dictionary of symbols by name
+# Output:
+# Symbol | None - the resolved symbol
+# Description: _resolve_call is a helper function that resolves a call to a symbol
 def _resolve_call(
     call: str, source: Symbol, by_name: dict[str, list[Symbol]]
 ) -> Symbol | None:
@@ -161,7 +193,13 @@ def _resolve_call(
         return candidates[0]
     return None
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# root: Path - the root directory to scan
+# Output:
+# Graph - the call graph
+# Description: analyze_directory is a function that analyzes a directory and creates a call graph
+# do this because it is used by analyze_directory to collect information about the code
 def analyze_directory(root: Path) -> Graph:
     root = root.resolve()
     parsed: list[tuple[Symbol, list[str]]] = []

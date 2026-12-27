@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-
+# this class represents a class, function, or method in the codebase
 @dataclass(frozen=True)
 class Symbol:
     id: str
@@ -25,7 +25,7 @@ class Symbol:
             "content_hash": self.content_hash,
         }
 
-
+# this class represents a directed relationship from one symbol to another
 @dataclass(frozen=True)
 class Edge:
     source: str
@@ -63,7 +63,7 @@ class Anchor:
             "content_hash": self.content_hash,
         }
 
-
+# mutable containner holding nodes and edges
 @dataclass
 class Graph:
     symbols: list[Symbol]

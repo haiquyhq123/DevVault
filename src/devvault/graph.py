@@ -3,7 +3,12 @@ from collections.abc import Iterable
 
 from .models import Edge
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# edges: Iterable[Edge] - an iterable of edges
+# Output:
+# tuple[dict[str, set[str]], dict[str, set[str]]] - a tuple of callers and callees
+# Description: build_adjacency is a helper function that builds an adjacency list from a list of edges
 def build_adjacency(
     edges: Iterable[Edge],
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -16,7 +21,15 @@ def build_adjacency(
         callees[edge.source].add(edge.target)
     return dict(callers), dict(callees)
 
-
+# Author: Le Hai Quy Bui
+# Paremeter:
+# edges: Iterable[Edge] - an iterable of edges
+# start: str - the starting symbol
+# max_depth: int - the maximum depth to search
+# direction: str - the direction to search
+# Output:
+# dict[str, int] - a dictionary of distances from the start symbol
+# Description: bfs_distances is a helper function that performs a breadth-first search to find distances from a starting symbol
 def bfs_distances(
     edges: Iterable[Edge],
     start: str,
