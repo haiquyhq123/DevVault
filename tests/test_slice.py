@@ -1,5 +1,14 @@
 from devvault.analyze import analyze_directory
-from devvault.slice import collect_slice, find_symbol
+from devvault.slice import (
+    apply_budget,
+    collect_slice,
+    estimate_tokens,
+    filter_tests,
+    find_symbol,
+    find_symbol_candidates,
+    make_anchors,
+    render_markdown,
+)
 
 
 def test_find_symbol_by_exact_id(tiny_shop_graph):
@@ -60,3 +69,91 @@ def test_collect_slice_depth_zero_returns_only_target(tiny_shop_graph):
 
 def test_collect_slice_unknown_target_returns_empty(tiny_shop_graph):
     assert collect_slice(tiny_shop_graph, "orders.py::does_not_exist") == []
+
+
+def test_collect_slice_handles_cycles(tmp_path):
+    (tmp_path / "cycle.py").write_text(
+        "def a():\n    b()\n\n\ndef b():\n    a()\n",
+        encoding="utf-8",
+    )
+    graph = analyze_directory(tmp_path)
+
+    result = collect_slice(graph, "cycle.py::a", depth=5)
+
+    assert [(symbol.qualname, distance) for symbol, distance in result] == [
+        ("a", 0),
+        ("b", 1),
+    ]
+
+
+def test_find_symbol_candidates_lists_ambiguous_matches(tmp_path):
+    (tmp_path / "a.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def helper():\n    return 2\n", encoding="utf-8")
+    graph = analyze_directory(tmp_path)
+
+    candidates = find_symbol_candidates(graph, "helper")
+
+    assert {candidate.id for candidate in candidates} == {
+        "a.py::helper",
+        "b.py::helper",
+    }
+
+
+def test_filter_tests_hides_test_symbols_by_default(tiny_shop_graph):
+    filtered = filter_tests(tiny_shop_graph, include_tests=False)
+
+    assert all("test_orders.py" not in symbol.file for symbol in filtered.symbols)
+
+    with_tests = filter_tests(tiny_shop_graph, include_tests=True)
+    assert any("test_orders.py" in symbol.file for symbol in with_tests.symbols)
+
+
+def test_apply_budget_stops_when_budget_is_full(tiny_shop_graph):
+    entries = collect_slice(tiny_shop_graph, "orders.py::process_order", depth=1)
+    target_tokens = estimate_tokens(entries[0][0])
+
+    kept, skipped = apply_budget(entries, target_tokens)
+
+    assert [symbol.id for symbol, _ in kept] == ["orders.py::process_order"]
+    assert len(skipped) == len(entries) - 1
+
+
+def test_apply_budget_respects_boundary(tiny_shop_graph):
+    entries = collect_slice(tiny_shop_graph, "orders.py::process_order", depth=1)
+    budget = sum(estimate_tokens(symbol) for symbol, _ in entries[:2])
+
+    kept, _ = apply_budget(entries, budget)
+
+    assert len(kept) == 2
+    assert sum(estimate_tokens(symbol) for symbol, _ in kept) <= budget
+
+
+def test_make_anchors_includes_complete_anchor(tiny_shop_path, tiny_shop_graph):
+    symbol = find_symbol(tiny_shop_graph, "orders.py::process_order")
+    assert symbol is not None
+
+    anchor = make_anchors(tiny_shop_path, [symbol])[0]
+
+    assert anchor.symbol_id == "orders.py::process_order"
+    assert anchor.file.endswith("examples/tiny_shop/orders.py")
+    assert anchor.qualname == "process_order"
+    assert anchor.start_byte == symbol.start_byte
+    assert anchor.end_byte == symbol.end_byte
+    assert anchor.content_hash == symbol.content_hash
+    assert len(anchor.base_commit_sha) == 40
+
+
+def test_render_markdown_includes_source_and_call_lists(tiny_shop_path, tiny_shop_graph):
+    target = find_symbol(tiny_shop_graph, "orders.py::process_order")
+    assert target is not None
+    graph = filter_tests(tiny_shop_graph, include_tests=False)
+    entries = collect_slice(graph, target.id, depth=1)
+    kept, skipped = apply_budget(entries, 4000)
+
+    output = render_markdown(
+        graph, tiny_shop_path, target, kept, skipped, depth=1, budget=4000
+    )
+
+    assert "def process_order" in output
+    assert "**Calls:**" in output
+    assert "`calculate_total`" in output

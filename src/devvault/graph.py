@@ -3,6 +3,7 @@ from collections.abc import Iterable
 
 from .models import Edge
 
+
 # Author: Le Hai Quy Bui
 # Paremeter:
 # edges: Iterable[Edge] - an iterable of edges

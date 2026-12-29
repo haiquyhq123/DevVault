@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+
 # this class represents a class, function, or method in the codebase
 @dataclass(frozen=True)
 class Symbol:

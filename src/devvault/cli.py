@@ -5,6 +5,16 @@ from pathlib import Path
 
 from . import __version__
 from .analyze import analyze_directory
+from .slice import (
+    apply_budget,
+    collect_slice,
+    filter_tests,
+    find_symbol_candidates,
+    make_anchors,
+    render_markdown,
+    slice_to_dict,
+    symbol_line,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,7 +40,98 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path(".devvault/graph.json"),
         help="Where to write graph JSON (default: .devvault/graph.json)",
     )
+    slice_parser = subparsers.add_parser(
+        "slice",
+        help="Extract a symbol and its call neighborhood within a token budget.",
+    )
+    slice_parser.add_argument("symbol", help="Symbol name or id to slice")
+    slice_parser.add_argument(
+        "path", nargs="?", default=".", help="Project directory (default: .)"
+    )
+    slice_parser.add_argument(
+        "--depth", type=int, default=2, help="Call graph depth (default: 2)"
+    )
+    slice_parser.add_argument(
+        "--budget",
+        type=int,
+        default=4000,
+        help="Approximate token budget (default: 4000)",
+    )
+    slice_parser.add_argument(
+        "--tests", action="store_true", help="Include symbols from test files"
+    )
+    slice_parser.add_argument(
+        "--json", action="store_true", help="Print the slice as JSON"
+    )
     return parser
+
+
+def _run_slice(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    if not root.is_dir():
+        print(f"devvault: not a directory: {root}", file=sys.stderr)
+        return 1
+    if args.depth < 0:
+        print("devvault: --depth must be >= 0", file=sys.stderr)
+        return 1
+    if args.budget < 0:
+        print("devvault: --budget must be >= 0", file=sys.stderr)
+        return 1
+
+    graph = analyze_directory(root)
+    candidates = find_symbol_candidates(graph, args.symbol)
+    if not candidates:
+        print(f"devvault: symbol not found: {args.symbol}", file=sys.stderr)
+        return 1
+    if len(candidates) > 1:
+        print(f"devvault: ambiguous symbol: {args.symbol}", file=sys.stderr)
+        print("Candidates:", file=sys.stderr)
+        for candidate in candidates:
+            line = symbol_line(root, candidate)
+            print(
+                f"  {candidate.file}:{line}: {candidate.qualname}",
+                file=sys.stderr,
+            )
+        return 1
+
+    target = candidates[0]
+    slice_graph = filter_tests(graph, args.tests, keep_id=target.id)
+    entries = collect_slice(slice_graph, target.id, depth=args.depth)
+    kept, skipped = apply_budget(entries, args.budget)
+    anchors = make_anchors(root, [symbol for symbol, _ in kept])
+
+    if args.json:
+        data = slice_to_dict(
+            root,
+            target,
+            kept,
+            skipped,
+            anchors,
+            args.depth,
+            args.budget,
+        )
+        print(json.dumps(data, indent=2))
+    else:
+        print(
+            render_markdown(
+                slice_graph,
+                root,
+                target,
+                kept,
+                skipped,
+                args.depth,
+                args.budget,
+            ),
+            end="",
+        )
+
+    anchors_path = Path(".devvault/anchors.json")
+    anchors_path.parent.mkdir(parents=True, exist_ok=True)
+    anchors_path.write_text(
+        json.dumps([anchor.to_dict() for anchor in anchors], indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,6 +155,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"Wrote {args.out}")
         return 0
+
+    if args.command == "slice":
+        return _run_slice(args)
 
     parser.print_help()
     return 0
