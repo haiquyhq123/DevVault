@@ -3,8 +3,18 @@ import json
 import sys
 from pathlib import Path
 
+from nbclient.exceptions import CellExecutionError, CellTimeoutError
+
 from . import __version__
 from .analyze import analyze_directory
+from .models import Graph, Symbol
+from .notebook import (
+    build_notebook,
+    dependency_order,
+    execute_notebook,
+    import_path_for,
+    write_notebook,
+)
 from .slice import (
     apply_budget,
     collect_slice,
@@ -63,7 +73,55 @@ def build_parser() -> argparse.ArgumentParser:
     slice_parser.add_argument(
         "--json", action="store_true", help="Print the slice as JSON"
     )
+    notebook_parser = subparsers.add_parser(
+        "notebook",
+        help="Generate a runnable Jupyter notebook from a symbol slice.",
+    )
+    notebook_parser.add_argument(
+        "symbol", help="Symbol name or id to turn into a notebook"
+    )
+    notebook_parser.add_argument(
+        "path", nargs="?", default=".", help="Project directory (default: .)"
+    )
+    notebook_parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output notebook path (default: notebooks/<name>.ipynb)",
+    )
+    notebook_parser.add_argument(
+        "--depth", type=int, default=2, help="Call graph depth (default: 2)"
+    )
+    notebook_parser.add_argument(
+        "--budget",
+        type=int,
+        default=4000,
+        help="Approximate token budget (default: 4000)",
+    )
+    notebook_parser.add_argument(
+        "--execute",
+        action="store_true",
+        help="Execute the notebook in a fresh kernel after writing it",
+    )
     return parser
+
+
+def _find_target(root: Path, graph: Graph, name: str) -> Symbol | None:
+    candidates = find_symbol_candidates(graph, name)
+    if not candidates:
+        print(f"devvault: symbol not found: {name}", file=sys.stderr)
+        return None
+    if len(candidates) > 1:
+        print(f"devvault: ambiguous symbol: {name}", file=sys.stderr)
+        print("Candidates:", file=sys.stderr)
+        for candidate in candidates:
+            line = symbol_line(root, candidate)
+            print(
+                f"  {candidate.file}:{line}: {candidate.qualname}",
+                file=sys.stderr,
+            )
+        return None
+    return candidates[0]
 
 
 def _run_slice(args: argparse.Namespace) -> int:
@@ -79,22 +137,10 @@ def _run_slice(args: argparse.Namespace) -> int:
         return 1
 
     graph = analyze_directory(root)
-    candidates = find_symbol_candidates(graph, args.symbol)
-    if not candidates:
-        print(f"devvault: symbol not found: {args.symbol}", file=sys.stderr)
-        return 1
-    if len(candidates) > 1:
-        print(f"devvault: ambiguous symbol: {args.symbol}", file=sys.stderr)
-        print("Candidates:", file=sys.stderr)
-        for candidate in candidates:
-            line = symbol_line(root, candidate)
-            print(
-                f"  {candidate.file}:{line}: {candidate.qualname}",
-                file=sys.stderr,
-            )
+    target = _find_target(root, graph, args.symbol)
+    if target is None:
         return 1
 
-    target = candidates[0]
     slice_graph = filter_tests(graph, args.tests, keep_id=target.id)
     entries = collect_slice(slice_graph, target.id, depth=args.depth)
     kept, skipped = apply_budget(entries, args.budget)
@@ -134,6 +180,53 @@ def _run_slice(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_notebook(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    if not root.is_dir():
+        print(f"devvault: not a directory: {root}", file=sys.stderr)
+        return 1
+    if args.depth < 0:
+        print("devvault: --depth must be >= 0", file=sys.stderr)
+        return 1
+    if args.budget < 0:
+        print("devvault: --budget must be >= 0", file=sys.stderr)
+        return 1
+
+    graph = analyze_directory(root)
+    target = _find_target(root, graph, args.symbol)
+    if target is None:
+        return 1
+
+    slice_graph = filter_tests(graph, False, keep_id=target.id)
+    entries = collect_slice(slice_graph, target.id, depth=args.depth)
+    kept, skipped = apply_budget(entries, args.budget)
+    anchors = make_anchors(root, [symbol for symbol, _ in kept])
+    ordered = dependency_order(slice_graph, [symbol for symbol, _ in kept])
+
+    out = args.out or Path("notebooks") / f"{target.name}.ipynb"
+    notebook = build_notebook(
+        root,
+        target,
+        ordered,
+        anchors,
+        import_path_for(root, target),
+        out,
+    )
+    write_notebook(notebook, out)
+    print(f"Wrote {out} ({len(ordered)} symbols)")
+    if skipped:
+        print(f"Skipped {len(skipped)} symbols over budget")
+
+    if args.execute:
+        try:
+            execute_notebook(out, Path.cwd())
+        except (CellExecutionError, CellTimeoutError) as exc:
+            print(f"devvault: notebook execution failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"Executed {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -158,6 +251,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "slice":
         return _run_slice(args)
+
+    if args.command == "notebook":
+        return _run_notebook(args)
 
     parser.print_help()
     return 0
