@@ -5,7 +5,7 @@ import nbformat
 from devvault.analyze import analyze_directory
 from devvault.cli import main
 from devvault.models import Edge, Graph, Symbol
-from devvault.notebook import dependency_order
+from devvault.notebook import dependency_order, execute_notebook
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -199,3 +199,143 @@ def test_notebook_command_unknown_symbol_returns_error(tmp_path, monkeypatch, ca
     assert exit_code == 1
     assert "not found" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_notebook_command_budget_too_small_returns_clear_error(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(ROOT)
+    out = tmp_path / "too_small.ipynb"
+
+    exit_code = main(
+        [
+            "notebook",
+            "process_order",
+            "examples/tiny_shop",
+            "--out",
+            str(out),
+            "--budget",
+            "1",
+        ]
+    )
+
+    assert exit_code == 1
+    err = capsys.readouterr().err
+    assert "too small" in err
+    assert "process_order" in err
+    assert not out.exists()
+
+
+def test_notebook_executes_when_kernel_cwd_is_not_repo_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    out = tmp_path / "process_order.ipynb"
+    exit_code = main(
+        ["notebook", "process_order", "examples/tiny_shop", "--out", str(out)]
+    )
+    assert exit_code == 0
+
+    notebook_dir = ROOT / "notebooks"
+    notebook_dir.mkdir(exist_ok=True)
+    execute_notebook(out, notebook_dir)
+
+    nb = nbformat.read(str(out), as_version=4)
+    text = "".join(
+        output.get("text", "")
+        for cell in nb.cells
+        if cell.cell_type == "code"
+        for output in cell.get("outputs", [])
+        if output.get("output_type") == "stream"
+    )
+    assert "member:" in text
+    assert "22.5" in text
+
+
+def test_notebook_executes_for_nested_function_symbol(tmp_path, monkeypatch):
+    project = tmp_path / "nested_project"
+    project.mkdir()
+    (project / "nest.py").write_text(
+        "def outer(x):\n    def inner(y):\n        return x + y\n    return inner\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "inner.ipynb"
+    monkeypatch.chdir(ROOT)
+
+    exit_code = main(
+        ["notebook", "inner", str(project), "--out", str(out), "--execute"]
+    )
+
+    assert exit_code == 0
+    nb = nbformat.read(str(out), as_version=4)
+    assert not [
+        output
+        for cell in nb.cells
+        if cell.cell_type == "code"
+        for output in cell.get("outputs", [])
+        if output.get("output_type") == "error"
+    ]
+
+
+def test_notebook_has_apply_edits_cells_for_top_level_functions(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    out = tmp_path / "process_order.ipynb"
+    exit_code = main(
+        ["notebook", "process_order", "examples/tiny_shop", "--out", str(out)]
+    )
+    assert exit_code == 0
+
+    nb = nbformat.read(str(out), as_version=4)
+    markdown = "\n".join(
+        cell.source for cell in nb.cells if cell.cell_type == "markdown"
+    )
+    assert "Apply edits" in markdown
+
+    apply_cells = [
+        cell
+        for cell in nb.cells
+        if cell.cell_type == "code"
+        and "from devvault.hotpatch import install" in cell.source
+    ]
+    assert len(apply_cells) == 3
+    for name in ("apply_discount", "calculate_total", "process_order"):
+        assert any(
+            f"install('orders', '{name}', {name})" in cell.source
+            for cell in apply_cells
+        )
+
+
+def test_edited_function_changes_real_module_behavior(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    out = tmp_path / "process_order.ipynb"
+    assert (
+        main(["notebook", "process_order", "examples/tiny_shop", "--out", str(out)])
+        == 0
+    )
+
+    orders_path = ROOT / "examples" / "tiny_shop" / "orders.py"
+    original_orders = orders_path.read_bytes()
+
+    nb = nbformat.read(str(out), as_version=4)
+    cell = next(
+        cell
+        for cell in nb.cells
+        if cell.metadata.get("devvault", {}).get("qualname") == "apply_discount"
+    )
+    cell.source = (
+        "def apply_discount(total: float, user) -> float:\n"
+        "    return round(total * 0.5, 2)\n"
+    )
+    nbformat.write(nb, str(out))
+
+    execute_notebook(out, Path.cwd())
+
+    nb = nbformat.read(str(out), as_version=4)
+    text = "".join(
+        output.get("text", "")
+        for cell in nb.cells
+        if cell.cell_type == "code"
+        for output in cell.get("outputs", [])
+        if output.get("output_type") == "stream"
+    )
+    assert "22.5" in text
+    assert "12.5" in text
+    assert orders_path.read_bytes() == original_orders

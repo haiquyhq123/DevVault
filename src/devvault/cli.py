@@ -18,6 +18,7 @@ from .notebook import (
 from .slice import (
     apply_budget,
     collect_slice,
+    estimate_tokens,
     filter_tests,
     find_symbol_candidates,
     make_anchors,
@@ -106,6 +107,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Author: Le Hai Quy Bui
+# Parameter:
+# root: Path - the project directory used to show file:line candidates
+# graph: Graph - the analyzed call graph that holds all symbols
+# name: str - the symbol name or id typed by the user
+# Output:
+# Symbol | None - the single matching symbol, or None when none/ambiguous
+# Description: _find_target uses find_symbol_candidates and prints the same
+# helpful not-found or ambiguous messages for both the slice and notebook
+# commands. It returns None on failure so the caller can return exit code 1.
 def _find_target(root: Path, graph: Graph, name: str) -> Symbol | None:
     candidates = find_symbol_candidates(graph, name)
     if not candidates:
@@ -180,6 +191,16 @@ def _run_slice(args: argparse.Namespace) -> int:
     return 0
 
 
+# Author: Le Hai Quy Bui
+# Parameter:
+# args: argparse.Namespace - parsed arguments for the notebook command
+# Output:
+# int - 0 when the notebook is written/executed, 1 on error
+# Description: _run_notebook reuses the slice pipeline to find the target,
+# collect nearby symbols, apply the budget, and build anchors. It then sorts
+# the kept symbols dependency-first, builds the notebook, writes it to the
+# output path, and executes it in a fresh kernel when --execute is passed.
+# Errors while executing are printed clearly and return exit code 1.
 def _run_notebook(args: argparse.Namespace) -> int:
     root = Path(args.path)
     if not root.is_dir():
@@ -200,6 +221,13 @@ def _run_notebook(args: argparse.Namespace) -> int:
     slice_graph = filter_tests(graph, False, keep_id=target.id)
     entries = collect_slice(slice_graph, target.id, depth=args.depth)
     kept, skipped = apply_budget(entries, args.budget)
+    if all(symbol.id != target.id for symbol, _ in kept):
+        print(
+            f"devvault: budget {args.budget} is too small for {target.qualname} "
+            f"(needs ~{estimate_tokens(target)} tokens)",
+            file=sys.stderr,
+        )
+        return 1
     anchors = make_anchors(root, [symbol for symbol, _ in kept])
     ordered = dependency_order(slice_graph, [symbol for symbol, _ in kept])
 
