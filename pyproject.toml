@@ -7,6 +7,11 @@ name = "devvault"
 version = "0.1.0"
 description = "A code-slicing and experimentation workbench"
 requires-python = ">=3.11"
+dependencies = [
+    "nbformat",
+    "nbclient",
+    "ipykernel",
+]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
