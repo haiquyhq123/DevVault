@@ -1,3 +1,4 @@
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -84,8 +85,7 @@ def filter_tests(
         edges=[
             edge
             for edge in graph.edges
-            if edge.source in allowed
-            and (edge.target in allowed or not edge.resolved)
+            if edge.source in allowed and (edge.target in allowed or not edge.resolved)
         ],
     )
 
@@ -119,7 +119,8 @@ def collect_slice(graph, target_id, depth=2) -> list[tuple[Symbol, int]]:
 # int - rough number of tokens in the symbol source
 # Description: a common rule of thumb is 1 token for every 4 bytes of code.
 # We round up so tiny symbols still count as at least 1 token.
-# This is only a rough budget estimate, not a real tokenizer.
+# This is only a rough budget estimate, not a real tokenizer, and it counts
+# symbol source bytes only (not Markdown headings or anchor metadata).
 def estimate_tokens(symbol: Symbol) -> int:
     byte_length = symbol.end_byte - symbol.start_byte
     return max(1, (byte_length + 3) // 4)
@@ -134,7 +135,8 @@ def estimate_tokens(symbol: Symbol) -> int:
 # Description: walk the symbols in order and add them while they fit in the budget.
 # When the next symbol would go over the budget, stop there and put it and
 # everything after it into skipped. This keeps the slice under the budget
-# and lets the caller tell the user what was cut.
+# and lets the caller tell the user what was cut. Per the budget contract,
+# only symbol source tokens count; Markdown headings and anchors do not.
 def apply_budget(
     symbols: list[tuple[Symbol, int]], budget: int
 ) -> tuple[list[tuple[Symbol, int]], list[tuple[Symbol, int]]]:
@@ -245,6 +247,30 @@ def make_anchors(root: Path, symbols: list[Symbol]) -> list[Anchor]:
             )
         )
     return anchors
+
+
+# Author: Le Hai Quy Bui
+# Parameter:
+# repo_root: Path - the repository root that anchor.file is relative to
+# anchor: Anchor - the recorded location and content hash to verify
+# Output:
+# bool - True when the bytes at the recorded range still match the hash
+# Description: verify_anchor is the staleness check Phase 7 depends on. It
+# reads the current file bytes, slices the recorded byte range, and compares
+# the SHA-256 hash with anchor.content_hash. A missing file or an out-of-range
+# anchor returns False instead of raising, so callers get a simple yes/no.
+def verify_anchor(repo_root: Path, anchor: Anchor) -> bool:
+    try:
+        data = (repo_root / anchor.file).read_bytes()
+    except OSError:
+        return False
+    if not (0 <= anchor.start_byte <= anchor.end_byte <= len(data)):
+        return False
+    actual = (
+        "sha256:"
+        + hashlib.sha256(data[anchor.start_byte : anchor.end_byte]).hexdigest()
+    )
+    return actual == anchor.content_hash
 
 
 # Author: Le Hai Quy Bui

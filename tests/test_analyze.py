@@ -1,6 +1,10 @@
 import hashlib
+import json
+from pathlib import Path
 
 from devvault.analyze import analyze_directory
+
+GOLDEN = Path(__file__).resolve().parent / "golden" / "tiny_shop_graph.json"
 
 
 def test_analyze_finds_symbols_in_tiny_shop(tiny_shop_graph):
@@ -109,3 +113,39 @@ def test_empty_directory_and_broken_files_do_not_crash(tmp_path):
     graph = analyze_directory(tmp_path)
     assert graph.symbols == []
     assert graph.edges == []
+
+
+def test_analyze_matches_golden_graph(tiny_shop_graph):
+    expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
+
+    assert tiny_shop_graph.to_dict() == expected
+
+
+def test_analyze_is_deterministic(tiny_shop_path, tiny_shop_graph):
+    assert analyze_directory(tiny_shop_path).to_dict() == tiny_shop_graph.to_dict()
+
+
+def test_nested_function_gets_qualified_name(tmp_path):
+    (tmp_path / "mod.py").write_text(
+        "def outer():\n    def inner():\n        return 1\n    return inner\n",
+        encoding="utf-8",
+    )
+    graph = analyze_directory(tmp_path)
+    nested = next(s for s in graph.symbols if s.qualname == "outer.inner")
+
+    assert nested.id == "mod.py::outer.inner"
+    assert nested.kind == "function"
+    source = (tmp_path / "mod.py").read_bytes()[nested.start_byte : nested.end_byte]
+    assert source.decode("utf-8").startswith("def inner():")
+
+
+def test_ambiguous_call_is_unresolved(tmp_path):
+    (tmp_path / "a.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def helper():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "c.py").write_text("def run():\n    helper()\n", encoding="utf-8")
+    graph = analyze_directory(tmp_path)
+    edge = next(
+        e for e in graph.edges if e.source == "c.py::run" and e.target == "helper"
+    )
+
+    assert edge.resolved is False

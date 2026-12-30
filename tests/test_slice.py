@@ -1,4 +1,9 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
 from devvault.analyze import analyze_directory
+from devvault.models import Anchor
 from devvault.slice import (
     apply_budget,
     collect_slice,
@@ -8,7 +13,11 @@ from devvault.slice import (
     find_symbol_candidates,
     make_anchors,
     render_markdown,
+    verify_anchor,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
+SLICE_GOLDEN = Path(__file__).resolve().parent / "golden" / "process_order_slice.json"
 
 
 def test_find_symbol_by_exact_id(tiny_shop_graph):
@@ -128,6 +137,66 @@ def test_apply_budget_respects_boundary(tiny_shop_graph):
     assert sum(estimate_tokens(symbol) for symbol, _ in kept) <= budget
 
 
+def test_process_order_slice_matches_golden(tiny_shop_graph):
+    golden = json.loads(SLICE_GOLDEN.read_text(encoding="utf-8"))
+    target = find_symbol(tiny_shop_graph, golden["target"])
+    assert target is not None
+    graph = filter_tests(tiny_shop_graph, include_tests=False)
+    entries = collect_slice(graph, target.id, depth=golden["depth"])
+    kept, skipped = apply_budget(entries, golden["budget"])
+
+    assert [
+        {
+            "id": symbol.id,
+            "distance": distance,
+            "tokens": estimate_tokens(symbol),
+        }
+        for symbol, distance in kept
+    ] == golden["symbols"]
+    assert sum(estimate_tokens(symbol) for symbol, _ in kept) == golden["used_tokens"]
+    assert skipped == []
+
+
+def test_apply_budget_zero_skips_everything(tiny_shop_graph):
+    entries = collect_slice(tiny_shop_graph, "orders.py::process_order", depth=1)
+
+    kept, skipped = apply_budget(entries, 0)
+
+    assert kept == []
+    assert skipped == entries
+
+
+def test_verify_anchor_accepts_fresh_and_rejects_wrong_hash(
+    tiny_shop_path, tiny_shop_graph
+):
+    symbol = find_symbol(tiny_shop_graph, "orders.py::process_order")
+    assert symbol is not None
+    anchor = make_anchors(tiny_shop_path, [symbol])[0]
+
+    assert verify_anchor(ROOT, anchor) is True
+    assert verify_anchor(ROOT, replace(anchor, content_hash="sha256:0")) is False
+    assert verify_anchor(ROOT, replace(anchor, end_byte=anchor.end_byte + 1)) is False
+
+
+def test_verify_anchor_detects_changed_file(tmp_path):
+    (tmp_path / "mod.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    symbol = analyze_directory(tmp_path).symbols[0]
+    anchor = Anchor(
+        symbol_id=symbol.id,
+        file=symbol.file,
+        qualname=symbol.qualname,
+        start_byte=symbol.start_byte,
+        end_byte=symbol.end_byte,
+        base_commit_sha="",
+        content_hash=symbol.content_hash,
+    )
+    assert verify_anchor(tmp_path, anchor) is True
+
+    (tmp_path / "mod.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+
+    assert verify_anchor(tmp_path, anchor) is False
+
+
 def test_make_anchors_includes_complete_anchor(tiny_shop_path, tiny_shop_graph):
     symbol = find_symbol(tiny_shop_graph, "orders.py::process_order")
     assert symbol is not None
@@ -143,7 +212,9 @@ def test_make_anchors_includes_complete_anchor(tiny_shop_path, tiny_shop_graph):
     assert len(anchor.base_commit_sha) == 40
 
 
-def test_render_markdown_includes_source_and_call_lists(tiny_shop_path, tiny_shop_graph):
+def test_render_markdown_includes_source_and_call_lists(
+    tiny_shop_path, tiny_shop_graph
+):
     target = find_symbol(tiny_shop_graph, "orders.py::process_order")
     assert target is not None
     graph = filter_tests(tiny_shop_graph, include_tests=False)

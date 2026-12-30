@@ -103,7 +103,8 @@ def _header_source(root: Path, target: Symbol, anchor: Anchor) -> str:
         f"- Created: {date.today().isoformat()}\n\n"
         "Instructions: edit a function cell, re-run that cell, then run its "
         "**Apply edits** cell at the end. Re-run the example cell after it to "
-        "see the change.\n"
+        "see the change. Example cells run inside `safe_mode()`, which blocks "
+        "network and database calls.\n"
     )
 
 
@@ -144,27 +145,32 @@ def _setup_source(import_path: str) -> str:
 # process_order it imports the real orders module and calls the function with
 # a member and a non-member, proving the whole notebook runs. For any other
 # symbol it imports the right module and prints the function object as a safe
-# placeholder. Only tiny_shop needs a real call for the MVP.
+# placeholder. Only tiny_shop needs a real call for the MVP. Every example
+# runs inside safe_mode() so accidental network or database calls are blocked.
 def _try_it_source(target: Symbol) -> str:
     module = Path(target.file).stem
     if module == "orders" and target.name == "process_order":
         return (
-            "import orders\n"
-            "from users import User\n\n"
-            "items = [\n"
-            "    {'price': 10.0, 'qty': 2},\n"
-            "    {'price': 5.0, 'qty': 1},\n"
-            "]\n"
-            "print('member:', orders.process_order(items, User('Ada', True)))\n"
-            "print('non-member:', orders.process_order(items, User('Bob', False)))\n"
+            "from devvault.safe_mode import safe_mode\n\n"
+            "with safe_mode():\n"
+            "    import orders\n"
+            "    from users import User\n\n"
+            "    items = [\n"
+            "        {'price': 10.0, 'qty': 2},\n"
+            "        {'price': 5.0, 'qty': 1},\n"
+            "    ]\n"
+            "    print('member:', orders.process_order(items, User('Ada', True)))\n"
+            "    print('non-member:', orders.process_order(items, User('Bob', False)))\n"
         )
     return (
+        "from devvault.safe_mode import safe_mode\n"
         "import importlib\n\n"
-        f"module = importlib.import_module({module!r})\n"
-        "try:\n"
-        f"    print(module.{target.qualname})\n"
-        "except AttributeError:\n"
-        "    print('Defined in module:', module.__name__)\n"
+        "with safe_mode():\n"
+        f"    module = importlib.import_module({module!r})\n"
+        "    try:\n"
+        f"        print(module.{target.qualname})\n"
+        "    except AttributeError:\n"
+        "        print('Defined in module:', module.__name__)\n"
     )
 
 

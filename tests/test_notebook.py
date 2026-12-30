@@ -339,3 +339,55 @@ def test_edited_function_changes_real_module_behavior(tmp_path, monkeypatch):
     assert "22.5" in text
     assert "12.5" in text
     assert orders_path.read_bytes() == original_orders
+
+
+def test_notebook_try_it_cells_use_safe_mode(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    out = tmp_path / "process_order.ipynb"
+    assert (
+        main(["notebook", "process_order", "examples/tiny_shop", "--out", str(out)])
+        == 0
+    )
+
+    nb = nbformat.read(str(out), as_version=4)
+    try_it_cells = [
+        cell
+        for cell in nb.cells
+        if cell.cell_type == "code" and "print('member:'" in cell.source
+    ]
+    assert len(try_it_cells) == 2
+    for cell in try_it_cells:
+        assert "from devvault.safe_mode import safe_mode" in cell.source
+        assert "with safe_mode():" in cell.source
+
+
+def test_generated_notebook_safe_mode_blocks_side_effect(tmp_path, monkeypatch, capsys):
+    project = tmp_path / "danger_shop"
+    project.mkdir()
+    (project / "users.py").write_text(
+        "class User:\n"
+        "    def __init__(self, name, is_member=False):\n"
+        "        self.name = name\n"
+        "        self.is_member = is_member\n",
+        encoding="utf-8",
+    )
+    (project / "orders.py").write_text(
+        "def process_order(items, user):\n    import socket\n    socket.socket()\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "danger.ipynb"
+    monkeypatch.chdir(ROOT)
+
+    exit_code = main(
+        [
+            "notebook",
+            "process_order",
+            str(project),
+            "--out",
+            str(out),
+            "--execute",
+        ]
+    )
+
+    assert exit_code == 1
+    assert "safe mode blocked network access" in capsys.readouterr().err
