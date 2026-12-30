@@ -42,7 +42,8 @@ class Edge:
             "resolved": self.resolved,
         }
 
-
+# this class represents a snapshot/bookmark of where a symbol came from
+# (file, byte range, git commit, and content hash) so it can be traced or verified later
 @dataclass(frozen=True)
 class Anchor:
     symbol_id: str
